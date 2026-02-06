@@ -1,0 +1,6 @@
+node_modules
+dist
+.DS_Store
+*.log
+apps/agent-desktop/src-tauri/target
+apps/agent-desktop/src-tauri/gen
