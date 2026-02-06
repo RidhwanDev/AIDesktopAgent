@@ -57,3 +57,27 @@ pub struct InstallStepResult {
     pub ok: bool,
     pub message: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationProgress {
+    pub active: bool,
+    pub operation: String,
+    pub percent: u8,
+    pub step: String,
+    pub message: String,
+    pub error: Option<String>,
+}
+
+impl Default for OperationProgress {
+    fn default() -> Self {
+        Self {
+            active: false,
+            operation: "idle".to_string(),
+            percent: 0,
+            step: String::new(),
+            message: String::new(),
+            error: None,
+        }
+    }
+}

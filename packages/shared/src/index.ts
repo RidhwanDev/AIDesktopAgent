@@ -24,6 +24,15 @@ export interface InstallStepResult {
   message: string;
 }
 
+export interface OperationProgress {
+  active: boolean;
+  operation: "install" | "update" | "idle";
+  percent: number;
+  step: string;
+  message: string;
+  error: string | null;
+}
+
 export interface EngineAdapter {
   install(): Promise<InstallStepResult[]>;
   update(): Promise<InstallStepResult[]>;

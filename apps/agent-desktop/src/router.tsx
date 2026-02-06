@@ -2,6 +2,7 @@ import { NavLink, Route, Routes } from "react-router-dom";
 import { HomePage } from "./views/home";
 import { ModelSetupPage } from "./views/model-setup";
 import { LogsPage } from "./views/logs";
+import { LogDrawer } from "./components/log-drawer";
 
 export function AppRouter() {
   return (
@@ -21,6 +22,7 @@ export function AppRouter() {
           <Route path="/logs" element={<LogsPage />} />
         </Routes>
       </main>
+      <LogDrawer />
     </div>
   );
 }

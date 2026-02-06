@@ -21,6 +21,7 @@ body {
   display: grid;
   grid-template-columns: 240px 1fr;
   min-height: 100vh;
+  padding-bottom: 48px;
 }
 
 aside {
@@ -53,6 +54,27 @@ main {
   border-radius: 12px;
   border: 1px solid #d5e2f2;
   padding: 1rem;
+}
+
+.progress-wrap {
+  margin-top: 0.75rem;
+}
+
+.progress-track {
+  height: 10px;
+  border-radius: 999px;
+  background: #dce6f6;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #1f4fd2, #39a0ed);
+  transition: width 220ms ease;
+}
+
+.error {
+  color: #a81919;
 }
 
 .actions {
@@ -108,5 +130,46 @@ label {
 @media (max-width: 900px) {
   .app-shell {
     grid-template-columns: 1fr;
+  }
+}
+
+.log-drawer {
+  position: fixed;
+  left: 240px;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  transition: transform 0.2s ease;
+  transform: translateY(calc(100% - 40px));
+}
+
+.log-drawer.open {
+  transform: translateY(0);
+}
+
+.log-drawer-handle {
+  width: 220px;
+  margin-left: 12px;
+  border-radius: 10px 10px 0 0;
+}
+
+.log-drawer-body {
+  background: #0f1626;
+  border-top: 1px solid #2b3b58;
+  padding: 0.5rem 0.75rem;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.log-drawer-body pre {
+  margin: 0;
+  white-space: pre-wrap;
+  color: #bce7bc;
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .log-drawer {
+    left: 0;
   }
 }

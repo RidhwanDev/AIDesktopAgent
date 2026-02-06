@@ -10,8 +10,9 @@ use crate::error::AppError;
 use crate::persistence::{encrypt_and_store_secret, ensure_app_dir, load_config, read_secret, save_config};
 use crate::process::{push_log, spawn_with_logs};
 use crate::state::{AppState, ManagedProcess};
-use crate::types::{AppConfig, LogLine, ModelProvider, OpenClawStatus};
+use crate::types::{AppConfig, LogLine, ModelProvider, OpenClawStatus, OperationProgress};
 use reqwest::blocking::Client;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +40,160 @@ fn set_error(state: &State<'_, AppState>, cfg: &mut AppConfig, message: String) 
     push_log(&state.logs, "system", message);
 }
 
+fn set_operation_progress_inner(
+    app_state: &AppState,
+    active: bool,
+    operation: &str,
+    percent: u8,
+    step: &str,
+    message: &str,
+    error: Option<String>,
+) {
+    let mut progress = app_state.progress.lock().expect("progress lock poisoned");
+    progress.active = active;
+    progress.operation = operation.to_string();
+    progress.percent = percent;
+    progress.step = step.to_string();
+    progress.message = message.to_string();
+    progress.error = error;
+}
+
+fn set_operation_progress(
+    state: &State<'_, AppState>,
+    active: bool,
+    operation: &str,
+    percent: u8,
+    step: &str,
+    message: &str,
+    error: Option<String>,
+) {
+    set_operation_progress_inner(state.inner(), active, operation, percent, step, message, error);
+}
+
+fn perform_install(app: AppHandle, app_state: AppState) {
+    let result = (|| -> Result<(), String> {
+        let cfg_snapshot = app_state.config.lock().expect("config lock poisoned").clone();
+        let install_dir = openclaw_install_dir(&app, &cfg_snapshot).map_err(String::from)?;
+        let adapter = OpenClawAdapter::new(install_dir.clone());
+        let mut last_step = String::new();
+
+        let steps = adapter
+            .install_with_progress(|percent, step, message| {
+                set_operation_progress_inner(&app_state, true, "install", percent, step, message, None);
+                if step != last_step {
+                    push_log(
+                        &app_state.logs,
+                        "system",
+                        format!("[install:{step}] {message} ({percent}%)"),
+                    );
+                    last_step = step.to_string();
+                }
+            })
+            .map_err(String::from)?;
+
+        for step in &steps {
+            let msg = format!("[install:{}] {}", step.step, step.message);
+            push_log(&app_state.logs, "system", msg);
+        }
+        if let Some(failed) = steps.iter().find(|s| !s.ok) {
+            return Err(format!("Install step '{}' failed: {}", failed.step, failed.message));
+        }
+
+        let mut cfg = app_state.config.lock().expect("config lock poisoned");
+        cfg.installed_path = Some(install_dir.display().to_string());
+        cfg.status = OpenClawStatus::Installed;
+        cfg.last_error = None;
+
+        let app_dir = app_data_dir(&app).map_err(String::from)?;
+        ensure_app_dir(&app_dir).map_err(String::from)?;
+        save_config(&app_dir, &cfg).map_err(String::from)?;
+
+        set_operation_progress_inner(&app_state, false, "install", 100, "done", "Install complete", None);
+        Ok(())
+    })();
+
+    if let Err(msg) = result {
+        {
+            let mut cfg = app_state.config.lock().expect("config lock poisoned");
+            cfg.status = OpenClawStatus::Error;
+            cfg.last_error = Some(msg.clone());
+            if let Ok(app_dir) = app_data_dir(&app) {
+                let _ = save_config(&app_dir, &cfg);
+            }
+        }
+        push_log(&app_state.logs, "system", format!("Install failed: {msg}"));
+        set_operation_progress_inner(
+            &app_state,
+            false,
+            "install",
+            100,
+            "failed",
+            "Install failed",
+            Some(msg),
+        );
+    }
+}
+
+fn perform_update(app: AppHandle, app_state: AppState) {
+    let result = (|| -> Result<(), String> {
+        let cfg_snapshot = app_state.config.lock().expect("config lock poisoned").clone();
+        let install_dir = openclaw_install_dir(&app, &cfg_snapshot).map_err(String::from)?;
+        let adapter = OpenClawAdapter::new(install_dir);
+        let mut last_step = String::new();
+
+        let steps = adapter
+            .update_with_progress(|percent, step, message| {
+                set_operation_progress_inner(&app_state, true, "update", percent, step, message, None);
+                if step != last_step {
+                    push_log(
+                        &app_state.logs,
+                        "system",
+                        format!("[update:{step}] {message} ({percent}%)"),
+                    );
+                    last_step = step.to_string();
+                }
+            })
+            .map_err(String::from)?;
+
+        for step in &steps {
+            let msg = format!("[update:{}] {}", step.step, step.message);
+            push_log(&app_state.logs, "system", msg);
+        }
+        if let Some(failed) = steps.iter().find(|s| !s.ok) {
+            return Err(format!("Update step '{}' failed: {}", failed.step, failed.message));
+        }
+
+        let mut cfg = app_state.config.lock().expect("config lock poisoned");
+        cfg.last_error = None;
+        let app_dir = app_data_dir(&app).map_err(String::from)?;
+        save_config(&app_dir, &cfg).map_err(String::from)?;
+
+        set_operation_progress_inner(&app_state, false, "update", 100, "done", "Update complete", None);
+        Ok(())
+    })();
+
+    if let Err(msg) = result {
+        {
+            let mut cfg = app_state.config.lock().expect("config lock poisoned");
+            cfg.status = OpenClawStatus::Error;
+            cfg.last_error = Some(msg.clone());
+            if let Ok(app_dir) = app_data_dir(&app) {
+                let _ = save_config(&app_dir, &cfg);
+            }
+        }
+        push_log(&app_state.logs, "system", format!("Update failed: {msg}"));
+        set_operation_progress_inner(
+            &app_state,
+            false,
+            "update",
+            100,
+            "failed",
+            "Update failed",
+            Some(msg),
+        );
+    }
+}
+
 #[tauri::command]
 fn get_config(state: State<'_, AppState>) -> AppConfig {
     state.config.lock().expect("config lock poisoned").clone()
@@ -50,40 +205,41 @@ fn get_logs(state: State<'_, AppState>) -> Vec<LogLine> {
 }
 
 #[tauri::command]
+fn get_operation_progress(state: State<'_, AppState>) -> OperationProgress {
+    state.progress.lock().expect("progress lock poisoned").clone()
+}
+
+#[tauri::command]
 fn install_openclaw(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let mut cfg = state.config.lock().expect("config lock poisoned");
-    let install_dir = openclaw_install_dir(&app, &cfg).map_err(String::from)?;
-    let adapter = OpenClawAdapter::new(install_dir.clone());
-    let steps = adapter.install().map_err(String::from)?;
-    for step in steps {
-        let msg = format!("[install:{}] {}", step.step, step.message);
-        push_log(&state.logs, "system", msg);
+    if state
+        .progress
+        .lock()
+        .expect("progress lock poisoned")
+        .active
+    {
+        return Err("Another operation is already running.".to_string());
     }
 
-    cfg.installed_path = Some(install_dir.display().to_string());
-    cfg.status = OpenClawStatus::Installed;
-    cfg.last_error = None;
-
-    let app_dir = app_data_dir(&app).map_err(String::from)?;
-    ensure_app_dir(&app_dir).map_err(String::from)?;
-    save_config(&app_dir, &cfg).map_err(String::from)?;
+    set_operation_progress(&state, true, "install", 0, "init", "Starting install", None);
+    let app_state = state.inner().clone();
+    std::thread::spawn(move || perform_install(app, app_state));
     Ok(())
 }
 
 #[tauri::command]
 fn update_openclaw(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let mut cfg = state.config.lock().expect("config lock poisoned");
-    let install_dir = openclaw_install_dir(&app, &cfg).map_err(String::from)?;
-    let adapter = OpenClawAdapter::new(install_dir);
-    let steps = adapter.update().map_err(String::from)?;
-    for step in steps {
-        let msg = format!("[update:{}] {}", step.step, step.message);
-        push_log(&state.logs, "system", msg);
+    if state
+        .progress
+        .lock()
+        .expect("progress lock poisoned")
+        .active
+    {
+        return Err("Another operation is already running.".to_string());
     }
 
-    cfg.last_error = None;
-    let app_dir = app_data_dir(&app).map_err(String::from)?;
-    save_config(&app_dir, &cfg).map_err(String::from)?;
+    set_operation_progress(&state, true, "update", 0, "init", "Starting update", None);
+    let app_state = state.inner().clone();
+    std::thread::spawn(move || perform_update(app, app_state));
     Ok(())
 }
 
@@ -175,6 +331,36 @@ fn stop_service(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
 }
 
 #[tauri::command]
+fn reset_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(mut process) = state.process.lock().expect("process lock poisoned").take() {
+        let _ = process.child.kill();
+        let _ = process.child.wait();
+        push_log(&state.logs, "system", "Service stopped for reset".to_string());
+    }
+
+    let mut cfg = state.config.lock().expect("config lock poisoned");
+    let install_dir = openclaw_install_dir(&app, &cfg).map_err(String::from)?;
+
+    if install_dir.exists() {
+        fs::remove_dir_all(&install_dir).map_err(|e| format!("Failed to remove install dir: {e}"))?;
+        push_log(
+            &state.logs,
+            "system",
+            format!("Removed install directory: {}", install_dir.display()),
+        );
+    }
+
+    cfg.installed_path = None;
+    cfg.status = OpenClawStatus::NotInstalled;
+    cfg.last_error = None;
+
+    let app_dir = app_data_dir(&app).map_err(String::from)?;
+    save_config(&app_dir, &cfg).map_err(String::from)?;
+    set_operation_progress(&state, false, "idle", 0, "", "", None);
+    Ok(())
+}
+
+#[tauri::command]
 fn open_ui(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.config.lock().expect("config lock poisoned").clone();
     let install_dir = openclaw_install_dir(&app, &cfg).map_err(String::from)?;
@@ -237,11 +423,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             get_logs,
+            get_operation_progress,
             install_openclaw,
             update_openclaw,
             save_model_config,
             start_service,
             stop_service,
+            reset_install,
             open_ui,
             detect_ollama_models,
             pull_ollama_model

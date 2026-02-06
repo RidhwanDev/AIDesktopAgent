@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import type { AppConfig, LogLine, ModelProvider } from "@agent-desktop/shared";
+import type { AppConfig, LogLine, ModelProvider, OperationProgress } from "@agent-desktop/shared";
 
 interface SaveModelArgs {
   provider: ModelProvider;
@@ -12,12 +12,14 @@ interface StoreState {
   config: AppConfig;
   logs: LogLine[];
   ollamaModels: string[];
+  operationProgress: OperationProgress;
   busy: boolean;
   refreshState: () => Promise<void>;
   installOpenClaw: () => Promise<void>;
   updateOpenClaw: () => Promise<void>;
   startDummy: () => Promise<void>;
   stopService: () => Promise<void>;
+  resetInstall: () => Promise<void>;
   openUi: () => Promise<void>;
   saveModelConfig: (args: SaveModelArgs) => Promise<void>;
   detectOllama: () => Promise<void>;
@@ -35,10 +37,40 @@ const defaultConfig: AppConfig = {
   lastError: null
 };
 
+const defaultOperationProgress: OperationProgress = {
+  active: false,
+  operation: "idle",
+  percent: 0,
+  step: "",
+  message: "",
+  error: null
+};
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+async function waitForOperationCompletion(
+  operation: "install" | "update",
+  setState: (updater: (state: StoreState) => Partial<StoreState>) => void
+) {
+  for (;;) {
+    try {
+      const progress = await invoke<OperationProgress>("get_operation_progress");
+      setState(() => ({ operationProgress: progress }));
+      if (!progress.active && progress.operation === operation) {
+        break;
+      }
+    } catch {
+      // Ignore polling errors during long-running operations.
+    }
+    await sleep(350);
+  }
+}
+
 export const useAgentStore = create<StoreState>((set, get) => ({
   config: defaultConfig,
   logs: [],
   ollamaModels: [],
+  operationProgress: defaultOperationProgress,
   busy: false,
   refreshState: async () => {
     try {
@@ -46,7 +78,13 @@ export const useAgentStore = create<StoreState>((set, get) => ({
         invoke<AppConfig>("get_config"),
         invoke<LogLine[]>("get_logs")
       ]);
-      set({ config, logs });
+      let operationProgress = defaultOperationProgress;
+      try {
+        operationProgress = await invoke<OperationProgress>("get_operation_progress");
+      } catch {
+        // Ignore if progress endpoint is temporarily unavailable.
+      }
+      set({ config, logs, operationProgress });
     } catch (err) {
       set((state) => ({
         config: { ...state.config, lastError: String(err) }
@@ -57,12 +95,24 @@ export const useAgentStore = create<StoreState>((set, get) => ({
     set({ busy: true });
     try {
       await invoke("install_openclaw");
+      await waitForOperationCompletion("install", (updater) => set((state) => updater(state)));
       await get().refreshState();
     } catch (err) {
       set((state) => ({
-        config: { ...state.config, lastError: String(err) }
+        config: { ...state.config, lastError: String(err) },
+        operationProgress: {
+          ...state.operationProgress,
+          active: false,
+          error: String(err)
+        }
       }));
     } finally {
+      try {
+        const progress = await invoke<OperationProgress>("get_operation_progress");
+        set({ operationProgress: progress });
+      } catch {
+        // Ignore final poll failure.
+      }
       set({ busy: false });
     }
   },
@@ -70,12 +120,24 @@ export const useAgentStore = create<StoreState>((set, get) => ({
     set({ busy: true });
     try {
       await invoke("update_openclaw");
+      await waitForOperationCompletion("update", (updater) => set((state) => updater(state)));
       await get().refreshState();
     } catch (err) {
       set((state) => ({
-        config: { ...state.config, lastError: String(err) }
+        config: { ...state.config, lastError: String(err) },
+        operationProgress: {
+          ...state.operationProgress,
+          active: false,
+          error: String(err)
+        }
       }));
     } finally {
+      try {
+        const progress = await invoke<OperationProgress>("get_operation_progress");
+        set({ operationProgress: progress });
+      } catch {
+        // Ignore final poll failure.
+      }
       set({ busy: false });
     }
   },
@@ -96,6 +158,19 @@ export const useAgentStore = create<StoreState>((set, get) => ({
     set({ busy: true });
     try {
       await invoke("stop_service");
+      await get().refreshState();
+    } catch (err) {
+      set((state) => ({
+        config: { ...state.config, lastError: String(err) }
+      }));
+    } finally {
+      set({ busy: false });
+    }
+  },
+  resetInstall: async () => {
+    set({ busy: true });
+    try {
+      await invoke("reset_install");
       await get().refreshState();
     } catch (err) {
       set((state) => ({

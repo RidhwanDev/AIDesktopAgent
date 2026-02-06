@@ -9,7 +9,7 @@ MVP desktop app for installing/configuring/running/updating OpenClaw.
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22.12+ is auto-managed by the app installer (portable runtime download fallback)
 - Rust 1.83+ (recommended: latest stable via `rustup`)
 - Tauri system prerequisites for your OS
 
