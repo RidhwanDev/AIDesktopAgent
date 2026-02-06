@@ -223,7 +223,6 @@ fn pull_ollama_model(model: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             fn boxed_err(msg: String) -> Box<dyn std::error::Error> {
                 Box::new(std::io::Error::new(std::io::ErrorKind::Other, msg))

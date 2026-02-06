@@ -23,12 +23,5 @@
     "active": true,
     "targets": "all",
     "icon": []
-  },
-  "plugins": {
-    "updater": {
-      "active": true,
-      "dialog": true,
-      "endpoints": []
-    }
   }
 }
