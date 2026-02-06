@@ -1,0 +1,14 @@
+{
+  "name": "agent-desktop-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @agent-desktop/app run tauri dev",
+    "build": "npm --workspace @agent-desktop/app run tauri build",
+    "test": "npm --workspaces run test"
+  }
+}
